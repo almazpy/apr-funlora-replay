@@ -1,0 +1,106 @@
+{
+  "incremental": {
+    "init_cls": 10,
+    "increment": 10,
+    "shuffle_cls": true
+  },
+  "net": {
+    "net_type": "SplitCosNet",
+    "backbone_type": "resnet18",
+    "for_insubset": false
+  },
+  "learner": {
+    "learner_type": "APR",
+    "amp": false
+  },
+  "loss": {
+    "cls_lambda": 1.0,
+    "kd_lambda": 10.0
+  },
+  "init_optimizer": {
+    "type": "sgd",
+    "lr": 0.1,
+    "momentum": 0.9,
+    "weight_decay": 0.0005,
+    "grad_accum": 1
+  },
+  "incremental_optimizer": {
+    "type": "sgd",
+    "lr": 0.01,
+    "momentum": 0.9,
+    "weight_decay": 0.0002,
+    "grad_accum": 1
+  },
+  "init_scheduler": {
+    "type": "cos",
+    "total_epochs": 200,
+    "milestones": [],
+    "lrdecay": 0.1
+  },
+  "incremental_scheduler": {
+    "type": "cos",
+    "total_epochs": 100,
+    "milestones": [],
+    "lrdecay": 0.1
+  },
+  "data": {
+    "type": "iCIFAR100",
+    "cifar10policy": true,
+    "cifar10colorjitter": true,
+    "train": {
+      "batch_size": 32,
+      "init_batch_size": 64,
+      "num_workers": 2
+    },
+    "test": {
+      "batch_size": 128,
+      "init_batch_size": 128,
+      "num_workers": 2
+    }
+  },
+  "log": {
+    "interval": 20,
+    "metrics": [
+      "Linear",
+      "Mahalanobis",
+      "NCM"
+    ],
+    "use_tqdm": false,
+    "ckpt_idx": [],
+    "ckpt_tmpl": "apr_cifar100_task_{}.pth"
+  },
+  "protos": {
+    "normalize": true,
+    "svd_k": null,
+    "gamma1_eval": 24
+  },
+  "adc": {
+    "do_adc": true,
+    "adc_alpha": 25,
+    "adc_sample_limit": 1000,
+    "input_data_mode": "adcapr",
+    "attack": true,
+    "batchsize": 64,
+    "epochs": 9,
+    "clamp_x": true,
+    "trans_epochs": 64,
+    "trans_lr": 0.0001,
+    "colorjitter": false,
+    "cifar10policy": false,
+    "imagenetpolicy": false
+  },
+  "apr": {
+    "do_apr": true,
+    "do_reproducible_trans": true,
+    "perturb": true,
+    "p_batchsize": 64,
+    "perturb_alpha": 64,
+    "loops": 4,
+    "clamp_x": false,
+    "apr_sample_limit": 200,
+    "colorjitter": true,
+    "cifar10policy": true,
+    "imagenetpolicy": false,
+    "proto_noise_mag": 1
+  }
+}

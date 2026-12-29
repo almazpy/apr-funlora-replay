@@ -1,0 +1,214 @@
+\documentclass[11pt,letterpaper]{article}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage[letterpaper,hmargin=1in,top=0.93in,bottom=0.97in]{geometry}
+\usepackage{amsmath,amssymb,booktabs,graphicx,xcolor}
+\definecolor{navy}{HTML}{172D42}
+\definecolor{teal}{HTML}{006F61}
+\usepackage[colorlinks=true,allcolors=teal,pdfauthor={Hikaru Tanae},pdfsubject={Preprint},pdftitle={Adversarial Pseudo-Replay with FunLoRA for Class-Incremental Learning}]{hyperref}
+\usepackage{url}
+\input{numbers}
+\newcommand{\AuthorLine}{Hikaru Tanae (Independent Researcher)}
+\newcommand{\stat}[1]{\ensuremath{\csname Score#1\endcsname\mathbin{\pm}\csname Score#1SD\endcsname}}
+\newcommand{\best}[1]{{\boldmath\stat{#1}}}
+\newcommand{\method}{APR with FunLoRA~+Resample}
+\newcommand{\acc}{\ensuremath{A_{\mathrm{last}}}}
+\setlength{\emergencystretch}{2em}
+\setlength{\parskip}{2pt}
+\setlength{\parindent}{1.1em}
+\setlength{\textfloatsep}{14pt plus 2pt minus 2pt}
+\setlength{\intextsep}{12pt plus 2pt minus 2pt}
+\renewcommand{\arraystretch}{1.11}
+\begin{document}
+\begin{center}
+{\sffamily\bfseries\LARGE\color{navy}Adversarial Pseudo-Replay with FunLoRA\\[3pt]for Class-Incremental Learning\par}
+\vspace{4pt}
+{\large\AuthorLine\par}\vspace{2pt}{\small\itshape\color{teal}Preprint\enspace\textperiodcentered\enspace\href{https://creativecommons.org/licenses/by/4.0/}{CC BY 4.0}\par}
+\end{center}
+
+\begin{abstract}
+How can a model learn from new data without losing the ability to solve earlier tasks? We propose a class-incremental learning method that combines adversarial pseudo-replay (APR) with generative replay using Functional LoRA (FunLoRA). APR uses distillation to preserve distinctions among old classes and supervised learning to distinguish new ones. Neither loss directly compares an old class with a new one. We use FunLoRA to generate labeled examples across all classes seen so far. An additional cross-entropy loss on these examples trains the incremental classifier to compare old and new classes directly. On Split CIFAR-100 (ten equal tasks, ResNet-18), our method with a trained cosine head achieves \ScoreFullHead\% mean final accuracy. This is the highest score among the continual learners we evaluated without pretraining or replay of past real examples, ahead of APR (\ScoreBase\%) and FunLoRA~+Resample (\ScoreRes\%). Code is available at \url{https://github.com/almazpy/apr-funlora-replay}.
+\end{abstract}
+
+\section{Introduction}
+A learning system may encounter new concepts long after its original training data have become unavailable. Retraining on the full history is then no longer an option. Keeping a separate model for each update increases storage requirements and leaves the system to decide which model should handle a new input. Continual learning asks how a single model can incorporate new knowledge as data arrive while retaining what it learned earlier.
+
+Two difficulties arise when the same parameters are updated repeatedly. Learning a new task can sharply degrade performance on earlier tasks, a phenomenon known as \emph{catastrophic forgetting}~\cite{kirkpatrick}. The ability to learn from new data can itself decline over time, a separate failure called \emph{loss of plasticity}~\cite{dohare}. An effective learner must preserve useful distinctions while remaining able to acquire new ones.
+
+We focus on the problem of retaining earlier knowledge in \emph{class-incremental learning}. Each task introduces new classes. At inference, one classifier must choose among all classes seen so far without a task identifier. When a pretrained representation already captures the relevant distinctions, updating it slowly or holding it fixed after initial adaptation can yield accuracy close to that of joint training~\cite{slca,ranpac}. This strategy depends on how well prior training prepares the model for the incoming tasks. We consider the case in which no suitable pretrained model is available. The learner builds its representation from scratch. At each task, it has access to real examples only from the newly introduced classes.
+
+Even a model that perfectly preserves the relative scores of earlier classes can fail at this problem. Suppose an update lowers every old-class score by the same amount. The ranking among old classes is unchanged, yet a new class can now outrank the correct old one. Preserving past decisions within a group of classes therefore leaves open how to compare classes learned at different times.
+
+This distinction matters for adversarial pseudo-replay (APR)~\cite{apr}. APR perturbs current inputs toward old class prototypes in a frozen teacher's feature space. Its distillation loss compares predictions over old classes, and its supervised loss compares predictions over new classes. Neither loss directly compares an old class with a new one.
+
+We supply the missing comparison with labeled examples from a class-conditional generator trained from scratch using FunLoRA~\cite{funlora}. The original FunLoRA protocol trains a fresh classifier on generated examples. We use those examples to update APR's incremental classifier alongside current real data. The additional cross-entropy places all classes seen so far in the same softmax. Only the classifier is needed at inference.
+
+Our main contribution is a method that combines APR and FunLoRA to continually train a single classifier from scratch without replaying past real examples. On Split CIFAR-100, it reaches \ScoreFullHead\% mean final accuracy and outperforms both APR alone and FunLoRA~+Resample in all three matched runs. For a fresh classifier trained only on synthetic data, we also show that replacing repeated images with new samples improves accuracy at a fixed solver and update count.
+
+\input{related}
+
+\section{Training protocol}
+\label{sec:method}
+\subsection{Setting and information available}
+We divide CIFAR-100 into ten disjoint sets of ten classes. Task $t$ supplies 500 training images for each current class in $C_t$. Let $S_t=\bigcup_{j\leq t} C_j$. The test set has 100 images per class. Task boundaries and labels are known during training. At evaluation the classifier receives one image and predicts over $S_t$ without a task identifier. Accuracy at $t=10$ therefore measures 100-way classification on 10,000 real test images.
+
+The generator and classifier start from random initialization. After each task the learner can retain the generator, generated images, classifier state, and class statistics. It cannot train on real examples of previous classes. Our implementation keeps the benchmark on disk and restricts training access by class at each stage.
+
+\begin{figure}[tb]
+\centering
+\includegraphics[width=\linewidth]{figures/comparison.pdf}
+\caption{Training after the first task. The first two rows show APR. The third row adds labeled generated images to the same forward pass. The frozen teacher supplies old-class targets for the first two rows. Batch normalization in the learner sees all three.}
+\label{fig:training}
+\end{figure}
+
+\subsection{Two forms of replay}
+An incremental update uses real images $B$ from $C_t$. APR takes four perturbation steps on current images toward old-class targets in the frozen teacher's feature space, yielding a set $P$. Separately, we draw a labeled batch $G$ from the generated pool for $S_t$. We randomly permute the seen classes and cycle through that permutation until $|G|=|B|$, choosing an image uniformly within each requested class. The perturbed inputs carry the teacher's predictions over $S_{t-1}$. Labels in $G$ are the classes requested from the generator.
+
+Write $\mathrm{CE}_{S}$ for mean cross-entropy with the softmax restricted to $S$. For $t\geq2$ we minimize
+\begin{equation}
+\mathcal L_t = \mathrm{CE}_{C_t}(B)
+     + 10\,\mathrm{KD}_{S_{t-1}}(B\cup P)
+     + \mathrm{CE}_{S_t}(G).
+\label{eq:loss}
+\end{equation}
+The distillation term $\mathrm{KD}$ uses the original APR loss with teacher and student logits restricted to old classes at temperature two. We average each term separately. The learner processes the three batches together (Figure~\ref{fig:training}). We retain APR's feature-statistic updates and do not backpropagate classification gradients into the generator.
+
+For a generated example with label $y$, the derivative of its cross-entropy with respect to the logit of any seen class $k$ is $p_\theta(k\mid x)-\mathbf{1}[k=y]$. A generated old-class example thus penalizes excessive scores for new classes, and vice versa. This motivates evaluating the trained head. It does not identify the cause of an accuracy change because mixing inputs also affects batch statistics.
+
+
+\subsection{Generator and sampling}
+We use the authors' FunLoRA U-Net and conditional flow matching implementation~\cite{funlora,flowmatching}. The first ten classes train a shared model jointly for 500 epochs. We then freeze the shared weights and fit each subsequent class for 300 epochs, resetting the optimizer per class. The first ten labels use a shared path. A later zero-based arrival index $c$ selects coefficient row $c-9$ and its class embedding. The generator receives the requested label during sampling. No adapter selection is required at test time.
+
+We draw samples from the moving-average weights saved at the end of each class's acquisition task. We compare every tensor with the preceding checkpoint at all nine subsequent task boundaries per run. Changes are confined to the newly acquired rows of the embedding and class-specific coefficient matrices. We therefore precompute each pool once and expose only its first $10t$ classes at task $t$. Earlier samples never depend on weights learned from later tasks.
+
+The ordinary pool contains 500 images per class from adaptive Dormand--Prince integration (DOPRI5, absolute and relative tolerances $10^{-4}$). The larger pool contains 5,000 per class from fourth-order Runge--Kutta integration (RK4). We set the step size directly to $1/5=0.2$, applying the public implementation's $1/\mathrm{nfe}$ rule to the value five in the discussion of Table~6 in FunLoRA~\cite{funlora}. The released configuration defaults to ten. Our setting gives five intervals and twenty field evaluations per batch. The first 500 noise draws per class match across solvers. Additional draws use a separate random stream. After integration we round $\operatorname{clip}(128(x+1),0,255)$ to unsigned bytes.
+
+\section{Experiments}
+\subsection{Comparisons and budgets}
+\paragraph{Incremental classifier.}
+We train APR's CIFAR ResNet-18 once per seed for the first task and reuse the resulting state across three conditions. These use APR alone, APR plus the ordinary pool, or APR plus the larger pool. Each condition performs 15,800 initial updates and 15,700 per subsequent task, totaling 157,100. Every incremental epoch uses all 5,000 current images and 64 APR perturbations per update. The two augmented conditions each draw 4.5 million generated examples across the nine incremental tasks. Increasing the pool changes the available images and the solver while keeping the number of draws fixed. Adding replay to APR increases computation per update.
+
+We evaluate each checkpoint in three ways. The trained head scores normalized features against normalized class weights and applies a shared scale. The APR implementation calls this readout \emph{Linear}. We call it \emph{cosine} to distinguish it from a separately fitted linear probe. Nearest class mean (NCM) and Mahalanobis classification use estimated feature statistics, including APR's compensation for feature drift. NCM compares unit-normalized features and class means by Euclidean distance. Mahalanobis uses a class-specific covariance with shrinkage parameters $\gamma_1=\gamma_2=24$, normalization to a correlation matrix, and a pseudoinverse. The learner estimates new statistics from current real images and adjusts old statistics with APR. It does not estimate these statistics directly from the generated pool. All three readouts operate on the same learned backbone.
+
+\paragraph{Fresh classifier.}
+For the final task we also train a new ResNet-18 on the complete generated pool, using no real training images. This tests transfer to the real test set. We omit the intermediate retrainings in the original protocol because the final classifier is initialized independently. A 30-epoch schedule with batch size 100 yields 15,000 updates for the ordinary pool and 150,000 for the larger one. Both models use a standard linear output layer. These runs share generated samples with the incremental runs but differ in training data, objective, optimization, architecture details, and classifier initialization.
+
+\paragraph{Offline joint training.}
+We train a separate, randomly initialized APR ResNet-18 with its cosine head on all 50,000 real training images at once. This uses the initial-task recipe with 100 classes, 200 epochs, batch size 64 and 156,400 updates. Each run uses the same seed and class permutation as its incremental counterparts. The permutation fixes the class mapping, and all classes are visible from the start. We evaluate a single final model and do not train offline models for earlier prefixes. This is our own joint reference. The APR publication reports 78.69\% for Joint~\cite[Table~1]{apr}, without providing its individual runs.
+
+\paragraph{Repetition controls.}
+We repeat the same 50,000 DOPRI5 images ten times to obtain 150,000 updates. A second control repeats the first 500 RK4 samples per class ten times. All three long runs share the classifier initialization, sequence of class labels, augmentation draws, and learning-rate schedule. Comparing the RK4 control with the full RK4 pool tests the effect of using more distinct draws at fixed solver and update count. This control concerns the fresh classifier only.
+
+\subsection{Measurement}
+We use seeds 0, 1000 and 2000. For each seed $s$ a NumPy RandomState with seed $s+1993$ permutes the labels. Order and training randomness therefore vary together. We report the mean and sample standard deviation across runs, taking differences within each seed before averaging. These are descriptive estimates. Neither the ten class groups nor the individual test images are independent training replicates.
+
+Let $a_{t,j}$ be the percentage of correct predictions on the test images from task $j$ after task $t$, with competition across all classes seen by $t$. We report final accuracy and the forgetting measure of Chaudhry et al.~\cite{rwalk}, expressed on a 0--100 scale, as
+\begin{equation}
+  A_{\rm last}=\frac{1}{10}\sum_{j=1}^{10} a_{10,j},\qquad
+  F=\frac{1}{9}\sum_{j=1}^{9}
+       \left(\max_{j\leq t<10}a_{t,j}-a_{10,j}\right).
+\end{equation}
+Negative contributions to $F$ are retained. Forgetting requires an incremental trajectory and is undefined for the fresh classifiers in this experiment.
+
+
+\section{Results}
+\label{sec:results}
+\begin{table}[htb]
+\centering
+\caption{Final accuracy on Split CIFAR-100 (\%, mean $\pm$ sample SD over three runs). Each APR row evaluates three readouts on the same checkpoint. Bold marks the best result without real-image replay. Joint training is an offline reference.}
+\label{tab:main}
+\small
+\setlength{\tabcolsep}{3pt}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lcccc@{}}
+\toprule
+& \multicolumn{2}{c}{Distance-based readout} & \multicolumn{2}{c}{Trained head}\\
+\cmidrule(lr){2-3}\cmidrule(l){4-5}
+Training method & Mahalanobis & NCM & Type & Accuracy\\
+\midrule
+APR & \stat{Base} & \stat{Near} & Cosine & \stat{Head}\\
+APR + FunLoRA & \stat{Small} & \stat{SmallNear} & Cosine & \stat{SmallHead}\\
+APR + FunLoRA +Resample & \stat{Full} & \stat{FullNear} & Cosine & \best{FullHead}\\
+\addlinespace[4pt]
+FunLoRA, fresh & --- & --- & Linear & \stat{Ord}\\
+FunLoRA +Resample, fresh & --- & --- & Linear & \stat{Res}\\
+\midrule
+Joint training (offline) & --- & --- & Cosine & \stat{Joint}\\
+\bottomrule
+\end{tabular*}
+\end{table}
+
+\paragraph{Comparison with a fresh classifier.}
+The cosine head of \method{} reaches \ScoreFullHead\% (Table~\ref{tab:main}). It exceeds the fresh classifier trained on the same pool in all three runs, by $\stat{FullHeadVsRes}$ percentage points on average. The incremental classifier uses real examples as their classes arrive. In the fresh classifier setting, only the generator sees real images. The comparison cannot isolate the contribution of APR perturbations.
+
+\paragraph{Distance to offline training.}
+The mean gap to joint training is \ScoreJointVsBase{} points for APR with Mahalanobis classification and \ScoreJointVsRes{} for the fresh classifier with +Resample. For the augmented incremental classifier with its cosine head, the paired gap is $\stat{JointVsFullHead}$ points. Only the offline learner sees all real images together.
+
+\paragraph{The choice of readout changes the conclusion.}
+With APR alone, Mahalanobis classification gives the highest accuracy and the cosine head the lowest (Table~\ref{tab:main}). Both augmented models reverse this order. Under the original Mahalanobis evaluation, ordinary generated replay changes accuracy by $\stat{SmallVsBase}$ points and +Resample by $+\stat{FullVsBase}$. Evaluating each model with its own trained cosine head, the corresponding changes are $+\stat{SmallHeadVsHead}$ and $+\stat{FullHeadVsHead}$ points. For +Resample the within-seed difference between the cosine gain and the Mahalanobis gain averages $\stat{Interaction}$ points. Switching both training and readout from APR with Mahalanobis to augmented APR with cosine yields a smaller improvement of $\stat{FullHeadVsBase}$ points than changing training and retaining the cosine decision rule in both conditions.
+
+\begin{figure}[tb]
+\centering
+\includegraphics[width=\linewidth]{figures/readouts.pdf}
+\caption{Left, accuracy over seen classes at each task, averaged over matched runs. Right, the effect of adding FunLoRA~+Resample to APR at the final evaluation, grouped by when classes first appeared. Each difference uses the same seed and readout. Bars denote means and circles denote individual differences. All groups compete against all 100 classes.}
+\label{fig:readouts}
+\end{figure}
+
+\paragraph{The largest divergence occurs on early classes.}
+Figure~\ref{fig:readouts} separates the time of evaluation from the time of class acquisition. With Mahalanobis classification, adding +Resample changes accuracy on the first ten classes by \ScoreMahaFirst{} points at the end of training. With the cosine classifier the same change is $+\ScoreCosineFirst$ points. Over the first thirty classes, Mahalanobis accuracy falls from \ScoreBaseEarly\% to \ScoreFullEarly\% even as accuracy on the final ten rises from \ScoreBaseLate\% to \ScoreFullLate\%. Mean forgetting increases from \ScoreBaseForget{} to \ScoreFullForget{} points. The cosine head shows a different pattern. Its accuracy on the first thirty classes rises from \ScoreHeadEarly\% to \ScoreFullHeadEarly\%, and forgetting falls from \ScoreHeadForget{} to \ScoreFullHeadForget{} points. An improvement in final accuracy can therefore conceal substantial losses on early classes.
+
+\begin{table}[tb]
+\centering
+\caption{Fresh classifiers trained on generated images alone. The last two rows test the value of more distinct images at a fixed solver and update count. Both use the same 500 RK4 draws per class. The last replaces repetitions with 4,500 new draws per class. Bold marks the best mean.}
+\label{tab:fresh}
+\small
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}llrrc@{}}
+\toprule
+Solver & Use of each draw & Draws & Updates & Final accuracy (\%)\\
+\midrule
+DOPRI5 & Once per epoch & 50,000 & 15,000 & \stat{Ord}\\
+DOPRI5 & Ten times per epoch & 50,000 & 150,000 & \stat{Repeat}\\
+RK4 & Ten times per epoch & 50,000 & 150,000 & \stat{Subset}\\
+RK4 & Once per epoch & 500,000 & 150,000 & \best{Res}\\
+\bottomrule
+\end{tabular*}
+\end{table}
+
+\paragraph{Additional draws versus additional updates.}
+The ordinary and +Resample fresh classifiers achieve \ScoreOrd\% and \ScoreRes\%, close to the published 57.46\% and 64.55\%~\cite{funlora}. The shift between these two conditions combines changes in solver, update count, and pool size. In Table~\ref{tab:fresh}, extending the DOPRI5 run by repeating its examples changes accuracy by \ScoreRepeatVsOrd{} points. At 150,000 updates, switching from repeated DOPRI5 to repeated RK4 samples changes accuracy by \ScoreSubsetVsRepeat{} points. Keeping RK4 and replacing repetitions with additional draws yields $+\stat{ResVsSubset}$ points. The incremental APR conditions have no corresponding control that holds the solver fixed, so this last estimate applies only to fresh classifiers.
+
+\section{Discussion}
+On Split CIFAR-100, APR with FunLoRA~+Resample and a trained cosine head reached \ScoreFullHead\% mean final accuracy without pretraining or replay of past real images. It outperformed a fresh classifier trained on the same generated images in all three runs and trailed offline joint training by \ScoreJointVsFullHead{} points on average.
+
+\paragraph{Why the decision rule matters.}
+Adding generated replay to APR improved final accuracy by \ScoreFullHeadVsHead{} points with the cosine head and \ScoreFullVsBase{} points with Mahalanobis classification. Each generated label directly supervises the head's scores for old and new classes. Mahalanobis classification also depends on how well estimated means and covariances track the changing representation. Accuracy alone cannot separate errors in those estimates from changes in feature quality.
+
+\paragraph{Scope and limitations.}
+We tested one dataset, one task granularity and three combinations of seed and class order. Our initial evaluation used Mahalanobis classification. We selected the cosine head after inspecting the results, so its advantage remains exploratory. A confirmatory study would fix the decision rule before training on new class orders and datasets. Our metrics do not directly assess loss of plasticity.
+
+\paragraph{Resource cost.}
+The generated images occupy 1.43~GiB as raw RGB bytes. The generator has 36,710,055 parameters and takes 128,000 updates to train. Computational costs differ across methods. The learner retains substantial derived information and offers no formal privacy guarantee.
+
+\paragraph{Open question.}
+How much of the gain requires APR itself? A direct test would remove perturbations and distillation separately and together while matching generated draws and batch composition. Keeping generated images in the batch with zero weight on their loss would help distinguish the effect of batch normalization from that of their labels.
+
+
+\appendix
+\section{Implementation and checks}
+\paragraph{Networks and optimization.}
+Both classification pipelines use a CIFAR-sized ResNet-18. APR uses the SplitCosNet implementation, stochastic gradient descent with momentum 0.9 and cosine decay, and an initial batch size of 64. Initial training uses 200 epochs, learning rate 0.1 and weight decay $5\times10^{-4}$. Incremental training uses 100 epochs, initial learning rate 0.01, weight decay $2\times10^{-4}$ and batches of 32 real images. A full augmented update includes 32 real images, 64 perturbed images and 32 generated images. For the fresh classifier we replace the torchvision stem by a stride-one $3\times3$ convolution and omit max pooling. We use SGD with weight decay $0.0005$ and a one-cycle schedule with peak learning rate 0.1 and inverse momentum cycling between 0.85 and 0.95. Augmentations are random crops and horizontal flips.
+
+The flow model uses width 128, two blocks per level and channel multipliers $(1,2,2,2)$. We use Adam with batch size 128, gradient clipping at norm one and learning rates $0.0002$ initially and $0.01$ subsequently. Exponential moving averages begin at epoch 200 and 100, with decay 0.9995 and 0.995, respectively. Each subsequent class uses 1,200 updates. The initial task uses 20,000. DOPRI5 uses \ScoreCalls{} velocity evaluations per batch on average.
+
+\paragraph{Reproduction boundary.}
+We use the public APR implementation at revision \texttt{32053f6} and FunLoRA model at \texttt{bb15792}. The training loop for the latter uses 300 warmup steps in the public configuration, whereas the manuscript describes 1,000 for initial training. Our implementation uses independent streams for replay draws, GPU-side augmentation, a fused generator optimizer, and moving averages restricted to the updated rows after the first task. The classifier runs with standard NCHW layout. The augmented APR updates run eagerly, while the baseline uses CUDA graphs. These choices, the class permutations and the acquisition-time sampling procedure limit comparisons with the published numbers.
+
+\paragraph{Integrity checks.}
+Experiments used GeForce RTX 5090 GPUs, PyTorch 2.10.0 with CUDA 12.8 and torchvision 0.25.0. One run resumed on a different host using saved generator weights and the first 94 ordinary classes. We checked the previously generated files and consumed their original noise draws before generating the remaining six. A file-descriptor limit interrupted preparation of the second task in the ordinary APR condition. That run restarted from the shared first-task checkpoint. We verify all 600 class-level file digests and match the incremental evaluation against the APR-only reference for the same initial state and order. CPU and GPU random states matched the baseline at all 54 incremental task boundaries across the two replay conditions and three seeds. Matching these states does not guarantee identical floating-point computation across hosts.
+
+\section*{AI Assistance}
+The author used OpenAI Codex to assist with implementation, experiment execution, data analysis, and manuscript drafting. The author takes full responsibility for the contents of this paper.
+
+\bibliographystyle{plain}
+\bibliography{references}
+\end{document}

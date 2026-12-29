@@ -1,0 +1,47 @@
+\section{Related work}
+
+\paragraph{Learning from pretrained features.}
+SLCA updates the pretrained feature extractor at a lower learning rate than the classification layer and subsequently aligns the classifier using class statistics~\cite{slca}. RanPAC adapts a pretrained model in the first session and then freezes the representation while accumulating statistics of randomly projected features~\cite{ranpac}. On ten equal CIFAR-100 tasks, McDonnell et al.\ report $92.2\%$ final accuracy with RanPAC and $93.8\%$ with joint fine-tuning of a pretrained ViT-B/16~\cite[Table~2]{ranpac}. These figures describe a pretrained setting. Our offline and incremental classifiers both learn their features from scratch.
+
+\paragraph{Pseudo-replay for distillation.}
+Adversarial Pseudo-replay (APR) perturbs current images so that a frozen
+copy of the previous network maps them near old class prototypes~\cite{apr}.
+The learner minimizes cross-entropy over the new classes on real examples
+and distills predictions over the old classes on both real and perturbed
+examples. These two losses compare classes within their respective groups.
+APR also updates estimates of old class means and covariances for use at
+inference. The choice of classifier matters. On CIFAR-100 split into ten
+equal tasks, Honda reports final accuracies of $53.18\%$ for the trained
+cosine head (listed as Linear) and $57.94\%$ for the Mahalanobis classifier~\cite[Table~1]{apr}.
+
+\paragraph{Replay with generated images.}
+Deep Generative Replay pairs a generator with a classifier and interleaves
+generated examples from earlier tasks with current data~\cite{dgr}.
+DDGR uses classifier feedback to guide diffusion sampling~\cite{ddgr}.
+GUIDE steers samples of old classes toward features of the current classes
+as the classifier learns~\cite{guide}. JDCL shares an encoder between
+denoising and classification. It trains a local model on current real
+images and then updates a global model on synthetic images from the
+previous global and current local models, distilling both noise predictions
+and class distributions~\cite{jdcl}.
+
+\paragraph{Class-specific generation.}
+FunLoRA adapts a class-conditional flow matching model~\cite{flowmatching}
+by learning class-specific transformations of convolutional weights after
+the first task~\cite{funlora}. The requested class selects the generator
+parameters. At each subsequent task, the authors initialize a fresh
+classifier and train it entirely on synthetic images of all classes seen
+so far. On the ten-task CIFAR-100 split, Table~6 of FunLoRA lists $57.46\%$ for the ordinary pool and $64.55\%$ for the tenfold larger FunLoRA~+Resample pool~\cite{funlora}. We follow the caption in reading these as last accuracies. The accompanying text refers to average incremental accuracy, so we base our paired comparisons on our own final test counts.
+
+\paragraph{Question studied here.}
+Mixing synthetic examples of old classes with real examples of new ones
+can let a classifier use image source as a cue for class membership.
+Zhang et al.\ document this effect with a pretrained text-to-image
+generator~\cite{dream}. We train from scratch and retain no old real
+images. We keep APR's incremental classifier and add cross-entropy over
+all seen classes on images sampled with FunLoRA~+Resample, including
+images of the current classes. This gives the trained cosine head direct
+supervision across the old and new groups. We test this combination on
+Split CIFAR-100~\cite{cifar100} with a ResNet-18~\cite{resnet}. The
+published accuracies above provide context for the comparison with APR
+under our own training and evaluation protocol.
